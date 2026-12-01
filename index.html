@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f5f7fb">
+  <title>六大标的 · 均线温度监控</title>
+  <style>
+    :root{font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;color:#142235;background:#f5f7fb}
+    *{box-sizing:border-box}body{margin:0}main{max-width:1180px;margin:auto;padding:28px 20px 60px}
+    header{display:flex;justify-content:space-between;align-items:flex-start;gap:18px;flex-wrap:wrap;margin-bottom:20px}
+    h1{font-size:clamp(23px,3vw,34px);letter-spacing:-.03em;margin:0 0 8px}p{margin:6px 0;color:#687789;font-size:13px;line-height:1.55}
+    .actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    button,.btn{border:1px solid #d5deea;background:white;border-radius:10px;padding:10px 14px;cursor:pointer;font:inherit;font-weight:650;font-size:13px;color:#213e68;text-decoration:none}
+    button:hover,.btn:hover{background:#edf4ff}.primary{background:#214d86;color:white;border-color:#214d86}.primary:hover{background:#173f73}
+    .meta{display:flex;flex-wrap:wrap;gap:10px;margin-bottom:16px}
+    .chip{background:#e8eef6;color:#415b7b;border-radius:8px;padding:8px 11px;font-size:12px}
+    .status{color:#bd4d21}.error{background:#fff4ec;color:#9e3e28;padding:12px 14px;border:1px solid #f4cbb5;border-radius:10px;margin:12px 0;font-size:13px}
+    .panel{background:white;border:1px solid #e3e9f1;border-radius:15px;overflow:hidden;box-shadow:0 6px 30px #1c376309}
+    .table-wrap{width:100%;overflow-x:auto}.monitor{width:100%;border-collapse:collapse;table-layout:fixed;font-size:12px}
+    .monitor th{padding:14px 5px;background:#edf2f8;color:#4c5f7b;text-align:center;border-bottom:1px solid #dce5ef}
+    .monitor td{padding:14px 5px;border-bottom:1px solid #e8edf5;text-align:center;vertical-align:middle}
+    .monitor tr:last-child td{border-bottom:0}.monitor tr:nth-child(even){background:#fbfcfe}
+    .name{font-size:13px;font-weight:750}.hot{color:#c52231!important}.metric{font-size:13px;font-weight:700;font-variant-numeric:tabular-nums}
+    .sub{display:block;color:#758297;font-size:11px;margin-top:3px}.warn{color:#af6926;font-weight:700}
+    .dca{font-weight:750;font-size:12px;color:#315275}.dca.urgent{color:#c52231}.dca.active{color:#bb6d19}
+    .returns{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
+    .ret{background:#f2f5f9;border-radius:7px;padding:5px 2px;font-variant-numeric:tabular-nums}
+    .ret small{display:block;color:#78869b;font-size:10px}.pos{color:#14754d;font-weight:750}.neg{color:#bb3642;font-weight:750}
+    .foot{padding:14px 18px;font-size:12px;color:#748195;background:#fafbfe;line-height:1.6;border-top:1px solid #e7edf5}
+    .empty{padding:52px 25px;text-align:center;color:#738095}.note{margin-top:16px}
+    @media(max-width:720px){
+      main{padding:20px 10px 40px}header{padding:0 5px}.monitor{font-size:10px}
+      .monitor th,.monitor td{padding:10px 2px}.name,.metric,.dca{font-size:10px}
+      .sub{font-size:9px}.ret{padding:3px 1px}.ret small{font-size:9px}
+      .returns{gap:3px}.chip{font-size:11px}
+    }
+    @media(max-width:440px){.monitor{min-width:0}.monitor th{font-size:9px}.name{overflow-wrap:anywhere}}
+  </style>
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>六大标的 · 均线温度监控</h1>
+    <p>MA20 / MA60 / MA250 · 偏离率历史百分位 · 定投阶段 · 历史条件收益</p>
+  </div>
+  <div class="actions">
+    <button class="primary" id="reload" type="button">刷新页面数据</button>
+    <a class="btn" id="run" href="https://github.com/wuzhuowei1995-maker/market-ma-monitor/actions/workflows/update.yml" target="_blank" rel="noopener noreferrer">手动重算行情 ↗</a>
+  </div>
+</header>
+<div class="meta">
+  <span class="chip" id="updated">数据尚未生成</span>
+  <span class="chip">自动更新：北京时间 05:05 / 16:00</span>
+  <span class="chip" id="coverage">标的：6</span>
+</div>
+<div id="errors" hidden></div>
+<section class="panel">
+  <div class="table-wrap">
+    <table class="monitor" aria-label="六大标的均线偏离率监控">
+      <colgroup><col style="width:12%"><col style="width:11%"><col style="width:13%"><col style="width:13%"><col style="width:13%"><col style="width:12%"><col style="width:26%"></colgroup>
+      <thead><tr><th>标的</th><th>日期 / 收盘</th><th>MA20</th><th>MA60</th><th>MA250</th><th>定投阶段</th><th>同口径历史中位收益</th></tr></thead>
+      <tbody id="rows"><tr><td class="empty" colspan="7">正在读取最新数据…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="foot">
+    数据为各市场最新可用交易日，并非实时价格。高温红字：百分位 ≥95，或该均线在六个标的中最高；三项均 ≥95 时名称标红。
+    收益使用历史 MA250＋MA60 同区间的每日样本计算，样本可能重叠，且全样本百分位具有历史前视偏差，仅供描述性参考。
+  </div>
+</section>
+<p class="note">“刷新页面数据”会重新读取 GitHub 已生成的行情；“手动重算行情”会打开 GitHub Actions，请点击 <strong>Run workflow</strong> 启动新的数据抓取。公开网页不保存 GitHub 密钥，因此不能直接代替你的 GitHub 身份执行重算。定时执行可能因 GitHub 调度延迟而稍晚于标注时间。</p>
+</main>
+<script>
+  const tbody = document.getElementById("rows");
+  const errors = document.getElementById("errors");
+  const updated = document.getElementById("updated");
+  const coverage = document.getElementById("coverage");
+  const reload = document.getElementById("reload");
+  const fmt = (n, digits=2) => n==null || !Number.isFinite(Number(n)) ? "—" : Number(n).toLocaleString("zh-CN",{minimumFractionDigits:digits,maximumFractionDigits:digits});
+  function el(tag, css, value) {const node=document.createElement(tag);if(css) node.className=css;if(value!==undefined) node.textContent=value;return node;}
+  function cell(parent, cls) { const td=el("td",cls);parent.append(td);return td; }
+  function metric(parent, r, n, max) {
+    const td=cell(parent);
+    td.append(el("div","metric",fmt(r.deviations[n])+"%"));
+    const p=r.percentiles[n];
+    const sub=el("span","sub"+(p>=95 || p===max?" hot":p>=90?" warn":""),"分位 "+fmt(p));
+    td.append(sub);
+    if(n==="60") td.append(el("span","sub",r.ma60_band));
+    if(n==="250") td.append(el("span","sub",r.year_threshold));
+  }
+  function render(data) {
+    const records=Array.isArray(data.rows)?data.rows:[];
+    tbody.replaceChildren();
+    updated.textContent="更新计算："+(data.generated_at_beijing||"未知")+"（北京）";
+    coverage.textContent="已获取："+records.length+"/6";
+    const failed=Array.isArray(data.errors)?data.errors:[];
+    if(failed.length) {
+      errors.hidden=false;errors.className="error";
+      errors.textContent="部分数据源失败，相关标的可能显示上次成功结果："+failed.map(x=>x.name+"（"+x.message+"）").join("；");
+    } else {errors.hidden=true;}
+    if(!records.length) {
+      const row=el("tr");cell(row,"empty").colSpan=7;row.firstChild.textContent="尚无有效行情。请前往 GitHub Actions 手动运行一次。";tbody.append(row);return;
+    }
+    const max={};
+    for(const n of ["20","60","250"]) max[n]=Math.max(...records.map(r=>Number(r.percentiles[n]??-1)));
+    for(const r of records) {
+      const tr=el("tr");tbody.append(tr);
+      const hot=["20","60","250"].every(n=>Number(r.percentiles[n])>=95);
+      cell(tr).append(el("span","name"+(hot?" hot":""),r.name));
+      const info=cell(tr);
+      info.append(el("div","",r.asof));
+      info.append(el("span","sub",fmt(r.close,3)));
+      for(const n of ["20","60","250"]) metric(tr,r,n,max[n]);
+      const dcaClass=/日定投|每周双份|超常危机|罕见低位/.test(r.dca)?"urgent":/周定投|双周定投/.test(r.dca)?"active":"";
+      cell(tr).append(el("span","dca "+dcaClass,r.dca));
+      const td=cell(tr), grid=el("div","returns");td.append(grid);
+      for(const h of ["5","10","20","40","60","120"]) {
+        const ret=el("div","ret");grid.append(ret);
+        ret.append(el("small","",h+"日"));
+        const val=r.medians[h];
+        const shown=val==null?"—":(val>=0?"+":"")+fmt(val)+"%";
+        ret.append(el("span",val==null?"":val>=0?"pos":"neg",shown));
+      }
+      td.append(el("span","sub","120日样本："+(r.counts["120"]??0)));
+    }
+  }
+  async function load() {
+    reload.disabled=true; reload.textContent="读取中…";
+    try {
+      const response=await fetch("./data.json?t="+Date.now(),{cache:"no-store"});
+      if(!response.ok) throw new Error("HTTP "+response.status);
+      render(await response.json());
+    } catch (e) {
+      tbody.replaceChildren();
+      const tr=el("tr");const td=cell(tr,"empty");td.colSpan=7;
+      td.textContent="行情暂时无法读取："+e.message+"。请到 GitHub Actions 运行更新任务。";
+      tbody.append(tr);
+    } finally {reload.disabled=false; reload.textContent="刷新页面数据";}
+  }
+  reload.addEventListener("click",load);
+  load();
+</script>
+</body>
+</html>

@@ -2,8 +2,8 @@ name: Update and publish MA monitor
 
 on:
   schedule:
-    # UTC 21:05 = Beijing 05:05 next calendar day.
-    - cron: '5 21 * * *'
+    # UTC 23:30 = Beijing 07:30 next calendar day; after US market close.
+    - cron: '30 23 * * *'
     # UTC 08:00 = Beijing 16:00 same calendar day.
     - cron: '0 8 * * *'
   workflow_dispatch:

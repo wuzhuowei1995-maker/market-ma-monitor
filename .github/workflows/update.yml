@@ -1,0 +1,72 @@
+name: Update and publish MA monitor
+
+on:
+  schedule:
+    # UTC 21:05 = Beijing 05:05 next calendar day.
+    - cron: '5 21 * * *'
+    # UTC 08:00 = Beijing 16:00 same calendar day.
+    - cron: '0 8 * * *'
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/update.yml'
+      - 'refresh.py'
+      - 'index.html'
+      - 'requirements.txt'
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: market-ma-monitor
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+
+      - name: Install data dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Collect and calculate snapshot
+        run: python refresh.py
+
+      - name: Commit current JSON
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data.json
+          if git diff --cached --quiet; then
+            echo "No data changes"
+          else
+            git commit -m "data: update market snapshot"
+            git pull --rebase origin main
+            git push origin HEAD:main
+          fi
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload web content
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: .
+
+      - name: Deploy GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

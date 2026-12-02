@@ -67,12 +67,38 @@ def fetch_yf(ticker, start, end):
         "date": dates, "close": np.asarray(close).reshape(-1)
     }))
 
-def fetch_etf(ticker, start, end, previous=None):
-    """Use independent Sina / Yahoo sources; never hit rate-limited Eastmoney push2.
+def fetch_tencent_etf_tail(ticker, days=40):
+    """Get recent, exchange-traded adjusted ETF closes from Tencent (not Eastmoney)."""
+    import requests
+    symbol = "sh" + ticker
+    response = requests.get(
+        "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get",
+        params={"param": f"{symbol},day,,,{days},qfq"},
+        timeout=(5, 15),
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
+    response.raise_for_status()
+    payload = response.json()
+    node = payload.get("data", {}).get(symbol, {})
+    # Do NOT silently treat an unadjusted day series as QFQ:
+    # overlay only if it matches known overlapping closes below.
+    klines = node.get("qfqday") or node.get("day") or []
+    if not klines:
+        raise RuntimeError("Tencent K-line contains no rows")
+    result = pd.DataFrame(
+        [{"date": row[0], "close": row[2]} for row in klines if len(row) >= 3]
+    )
+    result = clean(result)
+    if len(result) < 5:
+        raise RuntimeError(f"Tencent returned too few rows: {len(result)}")
+    return result
 
-    Accept only complete trading-price history and prices agreeing with the
-    last successfully stored Eastmoney snapshot on the overlapping date.
-    Do not silently mix an ETF's net asset value with market close prices.
+
+def fetch_etf(ticker, start, end, previous=None):
+    """Independent ETF feeds: Sina history, Tencent recent close, Yahoo full fallback.
+
+    No Eastmoney push2 requests. Historical depth and overlapping market prices
+    are checked before adopting a replacement to avoid silent basis changes.
     """
     import akshare as ak
 
@@ -100,25 +126,71 @@ def fetch_etf(ticker, start, end, previous=None):
         df.attrs["price_source"] = source
         return df
 
-    # Sina ETF daily closes do not call the Eastmoney push2 endpoint.
+    def add_tencent_tail(base):
+        """Overlay only *new* dates, after validating several common daily closes."""
+        try:
+            tail = fetch_tencent_etf_tail(ticker)
+            common = base.merge(
+                tail, on="date", suffixes=("_base", "_tencent")
+            ).tail(10)
+            if len(common) < 3:
+                raise RuntimeError("not enough overlapping dates to verify Tencent prices")
+            deviations = (common.close_tencent / common.close_base - 1).abs()
+            if deviations.max() > 0.008:
+                raise RuntimeError(
+                    f"recent prices do not agree (max difference {deviations.max():.2%})"
+                )
+            newer = tail[tail.date > base.date.max()]
+            if len(newer):
+                print(
+                    f"  Tencent K-line extends ETF: "
+                    f"{base.date.iloc[-1].date()} -> {newer.date.iloc[-1].date()}"
+                )
+                base = clean(pd.concat([base, newer], ignore_index=True))
+                return base, True
+        except Exception as exc:
+            print(f"  ETF Tencent tail not applied: {exc}")
+        return base, False
+
+    candidates = []
     try:
         sina = ak.fund_etf_hist_sina(symbol="sh" + ticker)
         if sina is None or sina.empty or not {"date", "close"}.issubset(sina.columns):
             raise RuntimeError("Sina returned empty/unexpected columns")
-        return validate(sina[["date", "close"]], "新浪财经ETF日线")
+        base = validate(sina[["date", "close"]], "新浪财经ETF日线")
+        base, extended = add_tencent_tail(base)
+        base = validate(
+            base, "新浪财经ETF日线 + 腾讯财经最新K线" if extended else "新浪财经ETF日线"
+        )
+        candidates.append(base)
     except Exception as exc:
         attempts.append(f"Sina: {exc}")
         print(f"  ETF Sina unavailable: {exc}")
 
-    # Independent second source, still no Eastmoney API calls.
+    # If Sina is stale, try Yahoo's adjusted entire history as well.
+    # Choose only a FULL history with equal or later latest close date.
     try:
-        yahoo = fetch_yf(ticker + ".SS", start, (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d"))
-        return validate(yahoo, "Yahoo Finance ETF复权")
+        yahoo = fetch_yf(
+            ticker + ".SS", start,
+            (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d")
+        )
+        yahoo = validate(yahoo, "Yahoo Finance ETF复权")
+        candidates.append(yahoo)
     except Exception as exc:
         attempts.append(f"Yahoo: {exc}")
         print(f"  ETF Yahoo unavailable: {exc}")
 
-    raise RuntimeError("All independent ETF sources failed: " + " | ".join(attempts))
+    if not candidates:
+        raise RuntimeError("All independent ETF sources failed: " + " | ".join(attempts))
+
+    # Prefer newest as-of; prefer Sina/Tencent if both have the same date.
+    candidates.sort(key=lambda df: df.date.iloc[-1], reverse=True)
+    chosen = candidates[0]
+    print(
+        f"  ETF chosen: {chosen.attrs.get('price_source')}; "
+        f"{chosen.date.iloc[-1].date()}, {len(chosen)} days"
+    )
+    return chosen
 
 def year_bucket(p):
     for bound, hi, label in [

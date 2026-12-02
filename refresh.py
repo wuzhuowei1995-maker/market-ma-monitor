@@ -67,18 +67,58 @@ def fetch_yf(ticker, start, end):
         "date": dates, "close": np.asarray(close).reshape(-1)
     }))
 
-def fetch_etf(ticker, start, end):
+def fetch_etf(ticker, start, end, previous=None):
+    """Use independent Sina / Yahoo sources; never hit rate-limited Eastmoney push2.
+
+    Accept only complete trading-price history and prices agreeing with the
+    last successfully stored Eastmoney snapshot on the overlapping date.
+    Do not silently mix an ETF's net asset value with market close prices.
+    """
     import akshare as ak
-    raw = ak.fund_etf_hist_em(
-        symbol=ticker, period="daily",
-        start_date=start.replace("-", ""),
-        end_date=end.replace("-", ""), adjust="qfq"
-    )
-    if raw is None or raw.empty:
-        raise RuntimeError("AKShare returned no data")
-    if not {"日期", "收盘"}.issubset(raw.columns):
-        raise RuntimeError("AKShare returned unexpected columns")
-    return clean(raw.rename(columns={"日期": "date", "收盘": "close"}))
+
+    attempts = []
+    min_history = max(1500, int((previous or {}).get("history_count", 0) * 0.90))
+    check_day = (previous or {}).get("asof")
+    check_close = (previous or {}).get("close")
+
+    def validate(df, source):
+        df = clean(df)
+        if len(df) < min_history:
+            raise RuntimeError(f"short history: {len(df)} rows; need >= {min_history}")
+        if check_day and check_close:
+            overlap = df.loc[df.date.eq(pd.Timestamp(check_day)), "close"]
+            if overlap.empty:
+                raise RuntimeError(f"missing prior comparison date {check_day}")
+            diff = abs(float(overlap.iloc[-1]) / float(check_close) - 1)
+            if diff > 0.008:
+                raise RuntimeError(
+                    f"historical price differs from prior adjusted close "
+                    f"on {check_day} by {diff:.2%}; reject mixed adjustment basis"
+                )
+            if df.date.iloc[-1] < pd.Timestamp(check_day):
+                raise RuntimeError("new source is older than stored snapshot")
+        df.attrs["price_source"] = source
+        return df
+
+    # Sina ETF daily closes do not call the Eastmoney push2 endpoint.
+    try:
+        sina = ak.fund_etf_hist_sina(symbol="sh" + ticker)
+        if sina is None or sina.empty or not {"date", "close"}.issubset(sina.columns):
+            raise RuntimeError("Sina returned empty/unexpected columns")
+        return validate(sina[["date", "close"]], "新浪财经ETF日线")
+    except Exception as exc:
+        attempts.append(f"Sina: {exc}")
+        print(f"  ETF Sina unavailable: {exc}")
+
+    # Independent second source, still no Eastmoney API calls.
+    try:
+        yahoo = fetch_yf(ticker + ".SS", start, (datetime.now(timezone.utc) + timedelta(days=1)).strftime("%Y-%m-%d"))
+        return validate(yahoo, "Yahoo Finance ETF复权")
+    except Exception as exc:
+        attempts.append(f"Yahoo: {exc}")
+        print(f"  ETF Yahoo unavailable: {exc}")
+
+    raise RuntimeError("All independent ETF sources failed: " + " | ".join(attempts))
 
 def year_bucket(p):
     for bound, hi, label in [
@@ -192,8 +232,9 @@ def main():
                     elif source == "yfinance":
                         df = fetch_yf(ticker, start, (now + timedelta(days=1)).strftime("%Y-%m-%d"))
                     else:
-                        df = fetch_etf(ticker, start, now.strftime("%Y-%m-%d"))
+                        df = fetch_etf(ticker, start, now.strftime("%Y-%m-%d"), old.get(name))
                     result = calculate(name, ticker, df)
+                    result["price_source"] = df.attrs.get("price_source", source)
                     rows.append(result)
                     updated.append(name)
                     last_error = None
